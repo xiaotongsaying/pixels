@@ -33,7 +33,8 @@ public enum FunctionType
     SUM,
     MIN,
     MAX,
-    COUNT;
+    COUNT,
+    COUNT_ALL; // Internal COUNT(*) state; appended to preserve existing enum ordinals.
 
     private static final Set<String> supported;
 

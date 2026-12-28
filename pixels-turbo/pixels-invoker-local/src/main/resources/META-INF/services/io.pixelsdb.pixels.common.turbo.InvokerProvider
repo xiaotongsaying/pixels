@@ -1,0 +1,2 @@
+io.pixelsdb.pixels.invoker.local.ScanInvokerProvider
+io.pixelsdb.pixels.invoker.local.AggregationInvokerProvider

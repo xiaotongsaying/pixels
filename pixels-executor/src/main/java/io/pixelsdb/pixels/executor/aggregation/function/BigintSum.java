@@ -31,25 +31,28 @@ import io.pixelsdb.pixels.core.vector.ShortColumnVector;
 public class BigintSum extends SingleColumnFunction
 {
     private long value = 0;
+    private boolean seen;
 
     protected BigintSum() { }
 
     @Override
     public void input(int rowId, ColumnVector inputVector)
     {
+        rowId = inputVector.isRepeating() ? 0 : rowId;
         if (inputVector.noNulls || !inputVector.isNull[rowId])
         {
+            seen = true;
             if (inputVector instanceof ShortColumnVector)
             {
-                this.value += ((ShortColumnVector) inputVector).vector[rowId];
+                this.value = Math.addExact(this.value, ((ShortColumnVector) inputVector).vector[rowId]);
             }
             else if (inputVector instanceof IntColumnVector)
             {
-                this.value += ((IntColumnVector) inputVector).vector[rowId];
+                this.value = Math.addExact(this.value, ((IntColumnVector) inputVector).vector[rowId]);
             }
             else if (inputVector instanceof LongColumnVector)
             {
-                this.value += ((LongColumnVector) inputVector).vector[rowId];
+                this.value = Math.addExact(this.value, ((LongColumnVector) inputVector).vector[rowId]);
             }
             else
             {
@@ -62,7 +65,11 @@ public class BigintSum extends SingleColumnFunction
     @Override
     public void output(ColumnVector outputVector)
     {
-        outputVector.add(value);
+        if (seen && outputVector instanceof IntColumnVector) Math.toIntExact(value);
+        if (seen && outputVector instanceof ShortColumnVector && (value < Short.MIN_VALUE || value > Short.MAX_VALUE))
+            throw new ArithmeticException("smallint SUM overflow");
+        if (seen) outputVector.add(value);
+        else outputVector.addNull();
     }
 
     @Override

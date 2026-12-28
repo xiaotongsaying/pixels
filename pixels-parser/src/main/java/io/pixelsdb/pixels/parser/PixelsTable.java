@@ -95,11 +95,24 @@ public class PixelsTable extends AbstractQueryableTable
 
         SqlTypeName typeName= toSqlTypeName(category);
 
-        return typeName.allowsPrecScale(true, true)
-                ? typeFactory.createSqlType(typeName, typeDesc.getPrecision(), typeDesc.getScale())
-                : typeName.allowsPrecScale(true, false)
-                ? typeFactory.createSqlType(typeName, typeDesc.getPrecision())
-                : typeFactory.createSqlType(typeName);
+        RelDataType type;
+        switch (category)
+        {
+            case VARCHAR:
+            case CHAR:
+            case BINARY:
+            case VARBINARY:
+                type = typeFactory.createSqlType(typeName, typeDesc.getMaxLength());
+                break;
+            default:
+                type = typeName.allowsPrecScale(true, true)
+                        ? typeFactory.createSqlType(typeName, typeDesc.getPrecision(), typeDesc.getScale())
+                        : typeName.allowsPrecScale(true, false)
+                        ? typeFactory.createSqlType(typeName, typeDesc.getPrecision())
+                        : typeFactory.createSqlType(typeName);
+        }
+        // Pixels metadata has no NOT NULL constraint; statistics are not a constraint.
+        return typeFactory.createTypeWithNullability(type, true);
     }
 
     private static SqlTypeName toSqlTypeName(TypeDescription.Category category) {

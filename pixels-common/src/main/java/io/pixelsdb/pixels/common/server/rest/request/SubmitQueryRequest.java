@@ -28,6 +28,10 @@ import io.pixelsdb.pixels.common.server.ExecutionHint;
 public class SubmitQueryRequest
 {
     private String query;
+    /** Optional, case-insensitive. Omit to use the server default. */
+    private String engine;
+    /** Default schema for unqualified table names. Required for native SQL. */
+    private String schema;
     private ExecutionHint executionHint;
     private int limitRows;
 
@@ -72,4 +76,9 @@ public class SubmitQueryRequest
     {
         this.limitRows = limitRows;
     }
+
+    public String getEngine() { return engine; }
+    public void setEngine(String engine) { this.engine = engine; }
+    public String getSchema() { return schema; }
+    public void setSchema(String schema) { this.schema = schema; }
 }

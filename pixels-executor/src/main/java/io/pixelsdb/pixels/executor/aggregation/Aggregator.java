@@ -97,8 +97,9 @@ public class Aggregator
         this.outputSchema = new TypeDescription(TypeDescription.Category.STRUCT);
         List<TypeDescription> inputTypes = inputSchema.getChildren();
         requireNonNull(inputTypes, "children types of the inputSchema is null");
-        checkArgument(inputTypes.size() >= groupKeyColumnIds.length + aggrColumnIds.length,
-                "inputSchema does not contain enough columns");
+        // Multiple aggregate calls may reference the same input column.
+        for (int id : groupKeyColumnIds)
+            checkArgument(id >= 0 && id < inputTypes.size(), "invalid grouping column id");
         this.groupKeyColumnIdsInResult = new ArrayList<>(groupKeyColumnIds.length);
         for (int i = 0; i < groupKeyColumnAlias.length; ++i)
         {
@@ -114,7 +115,11 @@ public class Aggregator
             TypeDescription outputType = TypeDescription.fromString(resultColumnTypes[i]);
             this.outputSchema.addField(resultColumnAlias[i], outputType);
             this.aggrFunctions[i] = FunctionFactory.Instance().createFunction(
-                    functionTypes[i], inputTypes.get(aggrColumnIds[i]), outputType);
+                    functionTypes[i], aggrColumnIds[i] == -1 ? TypeDescription.fromString("bigint")
+                            : inputTypes.get(aggrColumnIds[i]), outputType);
+            checkArgument(aggrColumnIds[i] != -1 || functionTypes[i] ==
+                    io.pixelsdb.pixels.executor.aggregation.FunctionType.COUNT_ALL,
+                    "only COUNT_ALL accepts the row-count sentinel -1");
         }
 
         this.partition = partition;
@@ -193,6 +198,12 @@ public class Aggregator
     public boolean writeAggrOutput(PixelsWriter pixelsWriter) throws IOException
     {
         VectorizedRowBatch outputRowBatch = this.outputSchema.createRowBatch(this.batchSize);
+        // An empty global aggregate still produces one identity row.
+        if (groupKeyColumnIds.length == 0 && aggrTables.stream().allMatch(Map::isEmpty))
+        {
+            for (int i = 0; i < aggrFunctions.length; i++) aggrFunctions[i].output(outputRowBatch.cols[i]);
+            outputRowBatch.size = 1;
+        }
         if (partition)
         {
             for (int hash = 0; hash < this.numPartitions; ++hash)

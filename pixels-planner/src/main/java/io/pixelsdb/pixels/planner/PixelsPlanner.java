@@ -349,7 +349,9 @@ public class PixelsPlanner
                         finalAggrInputsBuilder.build(), scanInputsBuilder.build()) :
                 new AggregationStreamOperator(aggregatedTable.getTableName(),
                         finalAggrInputsBuilder.build(), scanInputsBuilder.build());
-        aggregationOperator.setChild(joinOperator);
+        // A table without registered files has no scan stage; the native executor
+        // can supply the empty aggregate state to the final stage.
+        if (joinOperator != null) aggregationOperator.setChild(joinOperator);
 
         return aggregationOperator;
     }

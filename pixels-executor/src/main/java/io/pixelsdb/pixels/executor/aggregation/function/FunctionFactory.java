@@ -49,6 +49,11 @@ public class FunctionFactory
                 return createSum(inputType, outputType);
             case COUNT:
                 return new Count();
+            case COUNT_ALL:
+                return new CountAll();
+            case MIN:
+            case MAX:
+                return new Extremum(inputType, functionType == FunctionType.MIN);
             default:
                 // TODO: support more function types.
                 throw new UnsupportedOperationException(

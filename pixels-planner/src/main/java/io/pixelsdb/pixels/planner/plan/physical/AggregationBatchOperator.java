@@ -38,36 +38,26 @@ import static io.pixelsdb.pixels.planner.plan.physical.OperatorExecutor.waitForC
  */
 public class AggregationBatchOperator extends AggregationOperator
 {
+    private BatchStage stage = BatchStage.DEFAULT;
+
     public AggregationBatchOperator(String name, List<AggregationInput> finalAggrInputs, List<ScanInput> scanInputs)
     {
         super(name, finalAggrInputs, scanInputs);
     }
 
+    void useQueuedStage(QueuedBatch batch) { this.stage = batch; }
+
+    /** Bind this plan before execute(). Complete every worker before exposing its output files. */
+    public void useBlockingInvokers(InvokerFactory factory)
+    {
+        stage = BatchStage.blocking(factory);
+    }
+
     @Override
     public CompletableFuture<CompletableFuture<? extends Output>[]> execute()
     {
-        return executePrev().handle((result, exception) ->
-        {
-            if (exception != null)
-            {
-                throw new CompletionException("failed to complete the previous stages", exception);
-            }
-
-            try
-            {
-                this.finalAggrOutputs = new CompletableFuture[this.finalAggrInputs.size()];
-                int i = 0;
-                for (AggregationInput aggrInput : this.finalAggrInputs)
-                {
-                    this.finalAggrOutputs[i++] = InvokerFactory.Instance()
-                            .getInvoker(WorkerType.AGGREGATION).invoke(aggrInput);
-                }
-                waitForCompletion(this.finalAggrOutputs);
-            } catch (InterruptedException e)
-            {
-                throw new CompletionException("interrupted when waiting for the completion of this operator", e);
-            }
-
+        return executePrev().thenApply(unused -> {
+            this.finalAggrOutputs = stage.run(WorkerType.AGGREGATION, finalAggrInputs);
             return this.finalAggrOutputs;
         });
     }
@@ -75,46 +65,33 @@ public class AggregationBatchOperator extends AggregationOperator
     @Override
     public CompletableFuture<Void> executePrev()
     {
-        CompletableFuture<Void> prevStagesFuture = new CompletableFuture<>();
-        operatorService.execute(() ->
-        {
-            try
+        // Propagate submission errors and failed futures to execute(), including on the operator thread.
+        return CompletableFuture.runAsync(() -> {
+            if (this.child != null)
             {
-                CompletableFuture<CompletableFuture<? extends Output>[]> childFuture = null;
-                if (this.child != null)
+                checkArgument(this.scanInputs.isEmpty(), "scanInputs is not empty");
+                this.scanOutputs = new CompletableFuture[0];
+                try
                 {
-                    checkArgument(this.scanInputs.isEmpty(), "scanInputs is not empty");
-                    this.scanOutputs = new CompletableFuture[0];
-                    childFuture = this.child.execute();
-                } else
-                {
-                    checkArgument(!this.scanInputs.isEmpty(), "scanInputs is empty");
-                    this.scanOutputs = new CompletableFuture[this.scanInputs.size()];
-                    int i = 0;
-                    for (ScanInput scanInput : this.scanInputs)
-                    {
-                        this.scanOutputs[i++] = InvokerFactory.Instance()
-                                .getInvoker(WorkerType.SCAN).invoke(scanInput);
-                    }
+                    waitForCompletion(this.child.execute().join());
                 }
-
-                if (childFuture != null)
+                catch (InterruptedException e)
                 {
-                    waitForCompletion(childFuture.join());
+                    Thread.currentThread().interrupt();
+                    throw new CompletionException(e);
                 }
-                if (this.scanOutputs.length > 0)
-                {
-                    waitForCompletion(this.scanOutputs);
-                }
-
-                prevStagesFuture.complete(null);
             }
-            catch (InterruptedException e)
+            else if (!this.scanInputs.isEmpty())
             {
-                throw new CompletionException("interrupted when waiting for the completion of previous stages", e);
+                this.scanOutputs = stage.run(WorkerType.SCAN, scanInputs);
             }
-        });
-
-        return prevStagesFuture;
+            else
+            {
+                // No registered files. The caller must have provided a typed empty partial.
+                for (AggregationInput input : finalAggrInputs)
+                    checkArgument(!input.getAggregatedTableInfo().getInputFiles().isEmpty(), "scanInputs is empty");
+                this.scanOutputs = new CompletableFuture[0];
+            }
+        }, operatorService);
     }
 }

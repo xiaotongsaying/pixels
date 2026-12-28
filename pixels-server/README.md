@@ -20,3 +20,21 @@ java -jar --spring.config.location=file:///[path-to-application.properties] pixe
 ```
 In the external `application.properties`, you can customize the configuration properties such  
 as the server addresses and ports.
+
+## Query engines
+
+The existing REST endpoint `POST /api/query/submit-query` accepts an optional
+`engine` (`trino` or `native`). The default is Trino. Native requires `schema`.
+Use a positive `limitRows` to retrieve rows. The submitted and completed responses
+include the selected engine. A failed query is never retried on another engine.
+
+See the [routing guide](../docs/native-query/2026-12-17-server-routing.md)
+for configuration, local startup, request examples and tests.
+
+## Worker coordination
+
+Set `worker.coordinate.server.owner=pixels-server` in the shared pixels.properties
+and deploy the matching pixels-trino connector before starting the host. Worker RPC
+uses its own port (18894 by default). Use `trino` for legacy Trino stream plans.
+See the [coordination guide](../docs/native-query/2026-12-17-query-coordinator.md)
+for ownership, shutdown, compatibility and verification.

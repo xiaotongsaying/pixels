@@ -21,6 +21,7 @@ package io.pixelsdb.pixels.common.server.rest.response;
 
 import io.pixelsdb.pixels.common.error.ErrorCode;
 import io.pixelsdb.pixels.common.server.ExecutionHint;
+import io.pixelsdb.pixels.common.server.QueryEngine;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
@@ -30,6 +31,7 @@ import static com.google.common.base.Preconditions.checkArgument;
  */
 public class GetQueryResultResponse
 {
+    private QueryEngine engine;
     private int errorCode;
     private String errorMessage;
     private int[] columnPrintSizes;
@@ -209,4 +211,7 @@ public class GetQueryResultResponse
     {
         return this.costCents >= 0 && this.billedCents >= 0;
     }
+
+    public QueryEngine getEngine() { return engine; }
+    public void setEngine(QueryEngine engine) { this.engine = engine; }
 }

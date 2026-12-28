@@ -517,7 +517,7 @@ public class TransContextManager
 
     public boolean bindExternalTraceId(long transId, String externalTraceId)
     {
-        this.contextLock.writeLock();
+        this.contextLock.writeLock().lock();
         try
         {
             // Issue #1099: write lock needed to block concurrent transaction commit/rollback.

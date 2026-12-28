@@ -42,6 +42,7 @@
         <module>pixels-example</module>
         <module>pixels-executor</module>
         <module>pixels-parser</module>
+        <module>pixels-native</module>
         <module>pixels-planner</module>
         <module>pixels-retina</module>
         <module>pixels-server</module>
@@ -56,6 +57,7 @@
         <module>pixels-storage/pixels-storage-s3qs</module>
         <module>pixels-turbo/pixels-worker-common</module>
         <module>pixels-turbo/pixels-worker-lambda</module>
+        <module>pixels-turbo/pixels-invoker-local</module>
         <module>pixels-turbo/pixels-invoker-lambda</module>
         <module>pixels-turbo/pixels-scaling-ec2</module>
         <module>pixels-turbo/pixels-worker-vhive</module>

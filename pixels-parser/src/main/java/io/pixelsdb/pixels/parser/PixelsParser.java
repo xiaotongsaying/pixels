@@ -147,15 +147,19 @@ public class PixelsParser
      */
     public RelNode toRelNode(SqlNode sqlNode)
     {
+        return toRelRoot(sqlNode).rel;
+    }
+
+    /** Preserve SQL output names and field mappings for native plan conversion. */
+    public RelRoot toRelRoot(SqlNode sqlNode)
+    {
         SqlToRelConverter.Config converterConfig = SqlToRelConverter.config()
                 .withInSubQueryThreshold(Integer.MAX_VALUE)
                 .withExpand(false);
         SqlToRelConverter sqlToRelConverter = new SqlToRelConverter(null, validator, catalogReader, cluster,
                 StandardConvertletTable.INSTANCE, converterConfig);
 
-        RelRoot relRoot = sqlToRelConverter.convertQuery(sqlNode, false, true);
-
-        return relRoot.rel;
+        return sqlToRelConverter.convertQuery(sqlNode, false, true);
     }
 
     /**

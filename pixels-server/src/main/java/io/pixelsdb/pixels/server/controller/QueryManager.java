@@ -22,25 +22,21 @@ package io.pixelsdb.pixels.server.controller;
 import io.pixelsdb.pixels.common.error.ErrorCode;
 import io.pixelsdb.pixels.common.exception.QueryScheduleException;
 import io.pixelsdb.pixels.common.exception.QueryServerException;
-import io.pixelsdb.pixels.common.exception.TransException;
 import io.pixelsdb.pixels.common.server.ExecutionHint;
-import io.pixelsdb.pixels.common.server.PriceModel;
+import io.pixelsdb.pixels.common.server.QueryEngine;
 import io.pixelsdb.pixels.common.server.QueryStatus;
 import io.pixelsdb.pixels.common.server.rest.request.SubmitQueryRequest;
 import io.pixelsdb.pixels.common.server.rest.response.GetQueryResultResponse;
 import io.pixelsdb.pixels.common.server.rest.response.SubmitQueryResponse;
-import io.pixelsdb.pixels.common.transaction.TransContext;
-import io.pixelsdb.pixels.common.transaction.TransService;
 import io.pixelsdb.pixels.common.turbo.QueryScheduleService;
 import io.pixelsdb.pixels.common.utils.ConfigFactory;
-import io.pixelsdb.pixels.common.utils.Constants;
+import io.pixelsdb.pixels.server.query.QueryRouter;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.springframework.stereotype.Service;
 
-import java.sql.*;
+import javax.annotation.PreDestroy;
 import java.util.Iterator;
-import java.util.Map;
-import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.*;
 
@@ -50,57 +46,30 @@ import static io.pixelsdb.pixels.common.utils.Constants.RELAXED_EXECUTION_RETRY_
 import static io.pixelsdb.pixels.server.constant.ControllerParameters.*;
 
 /**
- * The query manager that provides pending queues for different SLAs. It decides when to submit the query to the
- * query engine for execution, provides execution hint to the query engine (through session properties), traces
- * the execution status of queries, and collects query results.
- * <br/>
- * Query manager is upstream of {@link QueryScheduleService}, which maintains the running queues of queries and
- * decides in which computing service to execute the queries for the query engine.
+ * Owns the async query lifecycle for both engines. Only queued Trino queries
+ * consult the MPP scheduler. Worker platform selection stays inside each engine.
  * @author hank
  * @create 2023-06-01
  */
+@Service
 public class QueryManager
 {
     private static final Logger log = LogManager.getLogger(QueryManager.class);
-    private static final QueryManager instance;
+    private final QueryRouter router;
 
-    static
+    private static final class ReceivedQuery
     {
-        instance = new QueryManager();
-    }
-
-    protected static QueryManager Instance()
-    {
-        return instance;
-    }
-
-    private static class ReceivedQuery
-    {
+        private final QueryEngine engine;
         private final String traceToken;
         private final SubmitQueryRequest request;
-
         private final long receivedTimeMs;
 
-        public ReceivedQuery(String traceToken, SubmitQueryRequest request, long receivedTimeMs)
+        public ReceivedQuery(QueryEngine engine, String traceToken, SubmitQueryRequest request, long receivedTimeMs)
         {
+            this.engine = engine;
             this.traceToken = traceToken;
             this.request = request;
             this.receivedTimeMs = receivedTimeMs;
-        }
-
-        public String getTraceToken()
-        {
-            return traceToken;
-        }
-
-        public SubmitQueryRequest getRequest()
-        {
-            return request;
-        }
-
-        public long getReceivedTimeMs()
-        {
-            return receivedTimeMs;
         }
     }
 
@@ -113,63 +82,39 @@ public class QueryManager
     private final ExecutorService relaxedSubmitService = Executors.newSingleThreadExecutor();
     private final ExecutorService relaxedRetryService = Executors.newSingleThreadExecutor();
     private final ExecutorService bestEffortSubmitService = Executors.newSingleThreadExecutor();
-    private final ExecutorService queryResultClearService = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService maintenance = Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService executeService = Executors.newCachedThreadPool();
-    private final QueryScheduleService queryScheduleService;
-    private final TransService transService;
-    private final String jdbcUrl;
-    private final Properties costEffectiveConnProp;
-    private final Properties immediateConnProp;
-    private boolean running;
+    private QueryScheduleService queryScheduleService;
+    private volatile boolean running;
 
-    private QueryManager() throws QueryServerException
+    // Native-only servers do not require Trino session settings or a running MPP scheduler.
+    private synchronized QueryScheduleService scheduler() throws QueryScheduleException
     {
-        String scheduleServerHost = ConfigFactory.Instance().getProperty("query.schedule.server.host");
-        int scheduleServerPort = Integer.parseInt(ConfigFactory.Instance().getProperty("query.schedule.server.port"));
-        try
+        if (queryScheduleService == null)
         {
-            /*
-             * Issue #490:
-             * Auto scaling the MPP cluster is done by the query engine backend (e.g., Trino).
-             * Here, we only need to get the query slots from the query schedule service and do not need to report
-             * metrics for cluster auto-scaling, so we set scalingEnabled to false.
-             */
-            this.queryScheduleService = new QueryScheduleService(scheduleServerHost, scheduleServerPort, false);
-            this.transService = TransService.Instance();
-        } catch (QueryScheduleException e)
-        {
-            throw new QueryServerException("failed to initialize query schedule service", e);
+            ConfigFactory config = ConfigFactory.Instance();
+            queryScheduleService = new QueryScheduleService(config.getProperty("query.schedule.server.host"),
+                    Integer.parseInt(config.getProperty("query.schedule.server.port")), false);
         }
+        return queryScheduleService;
+    }
 
-        this.jdbcUrl = ConfigFactory.Instance().getProperty("presto.jdbc.url");
-        boolean orderEnabled = Boolean.parseBoolean(ConfigFactory.Instance().getProperty("executor.ordered.layout.enabled"));
-        boolean compactEnabled = Boolean.parseBoolean(ConfigFactory.Instance().getProperty("executor.compact.layout.enabled"));
-        this.costEffectiveConnProp = new Properties();
-        this.costEffectiveConnProp.setProperty("user", ConfigFactory.Instance().getProperty("presto.user"));
-        this.costEffectiveConnProp.setProperty("SSL", ConfigFactory.Instance().getProperty("presto.ssl"));
-        String sessionPropertiesBase = "pixels.ordered_path_enabled:" + orderEnabled + ";" +
-                "pixels.compact_path_enabled:" + compactEnabled + ";";
-        this.costEffectiveConnProp.setProperty("sessionProperties", sessionPropertiesBase + "pixels.cloud_function_enabled:false");
-
-        this.immediateConnProp = new Properties();
-        this.immediateConnProp.setProperty("user", ConfigFactory.Instance().getProperty("presto.user"));
-        this.immediateConnProp.setProperty("SSL", ConfigFactory.Instance().getProperty("presto.ssl"));
-        this.immediateConnProp.setProperty("sessionProperties", sessionPropertiesBase + "pixels.cloud_function_enabled:true");
-
+    public QueryManager(QueryRouter router)
+    {
+        this.router = router;
         this.running = true;
         this.relaxedSubmitService.submit(() -> {
             while (running)
             {
+                ReceivedQuery query = null;
                 try
                 {
-                    ReceivedQuery query = pendingQueueRe.poll(60, TimeUnit.SECONDS);
+                    query = pendingQueueRe.poll(60, TimeUnit.SECONDS);
                     if (query != null)
                     {
-                        // this queue should only contain relaxed queries that are to be executed in the mpp cluster
-                        checkArgument(query.getRequest().getExecutionHint() == ExecutionHint.RELAXED,
+                        checkArgument(query.request.getExecutionHint() == ExecutionHint.RELAXED,
                                 "pending queue should only contain cost-effective queries");
-                        QueryScheduleService.QuerySlots querySlots = queryScheduleService.getQuerySlots();
-                        if (querySlots.mppSlots > 0)
+                        if (query.engine == QueryEngine.NATIVE || scheduler().getQuerySlots().mppSlots > 0)
                         {
                             submit(query);
                         }
@@ -179,10 +124,15 @@ public class QueryManager
                             pendingQueueRe2nd.add(query);
                         }
                     }
-                } catch (InterruptedException | QueryScheduleException e)
+                }
+                catch (InterruptedException e)
                 {
-                    log.error("failed to submit relaxed query", e);
-                    throw new QueryServerException("failed to submit relaxed query", e);
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                catch (QueryScheduleException | RuntimeException e)
+                {
+                    if (query != null) fail(query, e);
                 }
             }
         });
@@ -212,8 +162,8 @@ public class QueryManager
                     }
                 } catch (InterruptedException e)
                 {
-                    log.error("failed to retry submit relaxed query", e);
-                    throw new QueryServerException("failed to retry submit relaxed query", e);
+                    Thread.currentThread().interrupt();
+                    return;
                 }
             }
         });
@@ -222,202 +172,165 @@ public class QueryManager
         this.bestEffortSubmitService.submit(() -> {
             while (running)
             {
+                ReceivedQuery query = null;
                 try
                 {
-                    ReceivedQuery query = pendingQueueBe.poll(60, TimeUnit.SECONDS);
+                    query = pendingQueueBe.poll(60, TimeUnit.SECONDS);
                     if (query != null)
                     {
-                        // this queue should only contain best-effort queries that are to be executed in the mpp cluster
-                        checkArgument(query.getRequest().getExecutionHint() == ExecutionHint.BEST_OF_EFFORT,
+                        checkArgument(query.request.getExecutionHint() == ExecutionHint.BEST_OF_EFFORT,
                                 "pending queue should only contain cost-effective queries");
-                        QueryScheduleService.QueryConcurrency queryConcurrency = queryScheduleService.getQueryConcurrency();
-                        if (queryConcurrency.mppConcurrency == 0)
+                        boolean idle = query.engine == QueryEngine.NATIVE
+                                ? runningQueries.values().stream().noneMatch(q -> q.engine == QueryEngine.NATIVE)
+                                : scheduler().getQueryConcurrency().mppConcurrency == 0;
+                        if (idle)
                         {
-                            // submit the query if there is no other query running in the mpp cluster
+                            // submit the query if there is no other query running in the selected engine
                             submit(query);
                         }
                         else
                         {
-                            // put the query back to the best-effort pending queue if other queries are running in the mpp cluster
+                            // put the query back to the best-effort pending queue if other queries are running in the selected engine
                             pendingQueueBe.put(query);
                             TimeUnit.SECONDS.sleep(1);
                         }
                     }
-                } catch (InterruptedException | QueryScheduleException e)
+                }
+                catch (InterruptedException e)
                 {
-                    log.error("failed to submit best-effort query", e);
-                    throw new QueryServerException("failed to submit best-effort query", e);
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                catch (QueryScheduleException | RuntimeException e)
+                {
+                    if (query != null) fail(query, e);
                 }
             }
         });
         this.bestEffortSubmitService.shutdown();
 
-        this.queryResultClearService.submit(() -> {
-            while (running)
-            {
-                try
+        maintenance.scheduleWithFixedDelay(() -> {
+            long now = System.currentTimeMillis();
+            queryResults.forEach((token, response) -> {
+                if (now - response.getFinishTimestampMs() >= QUERY_RESULT_CLEAR_DELAY_MS)
                 {
-                    TimeUnit.MILLISECONDS.sleep(QUERY_RESULT_CLEAR_INTERVAL_MS);
-                    for (Map.Entry<String, GetQueryResultResponse> entry : this.queryResults.entrySet())
-                    {
-                        long current = System.currentTimeMillis();
-                        String traceToken = entry.getKey();
-                        GetQueryResultResponse response = entry.getValue();
-                        if (current - response.getFinishTimestampMs() >= QUERY_RESULT_CLEAR_DELAY_MS)
-                        {
-                            // put it into finished query before removing from query results, to avoid unknown query status
-                            this.finishedQueries.put(traceToken, traceToken);
-                            this.queryResults.remove(traceToken);
-                        }
-                    }
-                } catch (InterruptedException e)
-                {
-                    log.error("failed to clear query result", e);
-                    throw new QueryServerException("failed to clear query result", e);
+                    finishedQueries.put(token, token);
+                    queryResults.remove(token, response);
                 }
-            }
-        });
-        this.queryResultClearService.shutdown();
+            });
+        }, QUERY_RESULT_CLEAR_INTERVAL_MS, QUERY_RESULT_CLEAR_INTERVAL_MS, TimeUnit.MILLISECONDS);
     }
 
-    /**
-     * Add the request into the pending queue. The request is going to be submitted later.
-     * @param request the query submit request
-     * @return the trace token
-     * @throws QueryServerException
-     */
+    /** Resolve the engine before assigning a token or touching either queue. */
     public SubmitQueryResponse submitQuery(SubmitQueryRequest request)
     {
-        if (request.getExecutionHint() == ExecutionHint.RELAXED || request.getExecutionHint() == ExecutionHint.BEST_OF_EFFORT)
+        final QueryEngine engine;
+        try
         {
-            try
-            {
-                String traceToken = UUID.randomUUID().toString();
-                if (request.getExecutionHint() == ExecutionHint.RELAXED)
-                {
-                    this.pendingQueueRe.put(new ReceivedQuery(traceToken, request, System.currentTimeMillis()));
-                }
-                else
-                {
-                    this.pendingQueueBe.put(new ReceivedQuery(traceToken, request, System.currentTimeMillis()));
-                }
-                return new SubmitQueryResponse(ErrorCode.SUCCESS, "", traceToken);
-            } catch (InterruptedException e)
-            {
-                return new SubmitQueryResponse(ErrorCode.QUERY_SERVER_PENDING_INTERRUPTED,
-                        "failed to add query to the pending queue", null);
-            }
+            engine = router.resolve(request);
         }
-        else if (request.getExecutionHint() == ExecutionHint.IMMEDIATE)
+        catch (IllegalArgumentException e)
         {
-            try
-            {
-                String traceToken = UUID.randomUUID().toString();
-                this.submit(new ReceivedQuery(traceToken, request, System.currentTimeMillis()));
-                return new SubmitQueryResponse(ErrorCode.SUCCESS, "", traceToken);
-            } catch (Throwable e)
-            {
-                return new SubmitQueryResponse(ErrorCode.QUERY_SERVER_EXECUTE_FAILED, e.getMessage(), null);
-            }
+            return new SubmitQueryResponse(ErrorCode.QUERY_SERVER_BAD_REQUEST, e.getMessage(), null);
         }
-        else
+
+        String token = UUID.randomUUID().toString();
+        ReceivedQuery query = new ReceivedQuery(engine, token, request, System.currentTimeMillis());
+        switch (request.getExecutionHint())
         {
-            return new SubmitQueryResponse(ErrorCode.QUERY_SERVER_EXECUTE_FAILED,
-                    "unknown query execution hint " + request.getExecutionHint(), null);
+            case RELAXED: pendingQueueRe.add(query); break;
+            case BEST_OF_EFFORT: pendingQueueBe.add(query); break;
+            case IMMEDIATE: submit(query); break;
+            default: throw new QueryServerException("unknown query execution hint " + request.getExecutionHint());
         }
+        SubmitQueryResponse accepted = new SubmitQueryResponse(ErrorCode.SUCCESS, "", token);
+        accepted.setEngine(engine);
+        return accepted;
     }
 
-    /**
-     * Immediately submit the request and add the submitted query into running queue.
-     * @param query the query to submit
-     */
+    public boolean cancelNative(String token)
+    {
+        if (token == null || token.trim().isEmpty()) return false;
+        // Only remove requests still owned by a queue. Never race two finish() calls.
+        if (removePendingNative(pendingQueueRe, token) || removePendingNative(pendingQueueBe, token))
+            return true;
+        return router.cancelNative(token);
+    }
+
+    private boolean removePendingNative(LinkedBlockingQueue<ReceivedQuery> queue, String token)
+    {
+        for (ReceivedQuery query : queue)
+        {
+            if (query.engine == QueryEngine.NATIVE && query.traceToken.equals(token) && queue.remove(query))
+            {
+                fail(query, new CancellationException("Native query cancelled before execution"));
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void submit(ReceivedQuery query)
     {
-        Properties properties;
-        SubmitQueryRequest request = query.getRequest();
-        if (request.getExecutionHint() == ExecutionHint.RELAXED || request.getExecutionHint() == ExecutionHint.BEST_OF_EFFORT)
+        runningQueries.put(query.traceToken, query);
+        try
         {
-            // submit it to the mpp connection
-            properties = new Properties(this.costEffectiveConnProp);
-        }
-        else if (request.getExecutionHint() == ExecutionHint.IMMEDIATE)
-        {
-            // submit it to the pixels-turbo connection
-            properties = new Properties(this.immediateConnProp);
-        }
-        else
-        {
-            throw new QueryServerException("unknown query execution hint " + request.getExecutionHint());
-        }
-
-        String traceToken = query.getTraceToken();
-        this.executeService.submit(() -> {
-            properties.setProperty("traceToken", traceToken);
-            try (Connection connection = DriverManager.getConnection(this.jdbcUrl, properties))
-            {
-                Statement statement = connection.createStatement();
-                this.runningQueries.put(traceToken, query);
-                long pendingTimeMs = System.currentTimeMillis() - query.getReceivedTimeMs();
-                long start = System.currentTimeMillis();
-                
-                ResultSet resultSet = statement.executeQuery(request.getQuery());
-                int columnCount = resultSet.getMetaData().getColumnCount();
-                int[] columnPrintSizes = new int[columnCount];
-                String[] columnNames = new String[columnCount];
-                for (int i = 1; i <= columnCount; ++i)
+            executeService.execute(() -> {
+                try
                 {
-                    columnPrintSizes[i-1] = resultSet.getMetaData().getColumnDisplaySize(i);
-                    columnNames[i-1] = resultSet.getMetaData().getColumnLabel(i);
+                    GetQueryResultResponse result = router.execute(query.engine, query.request,
+                            query.traceToken, query.receivedTimeMs);
+                    finish(query, result);
                 }
-                String[][] rows = new String[request.getLimitRows()][];
-                for (int i = 0; i < request.getLimitRows() && resultSet.next(); ++i)
+                catch (Exception | LinkageError | java.util.ServiceConfigurationError failure)
                 {
-                    String[] row = new String[columnCount];
-                    for (int j = 1; j <= columnCount; ++j)
-                    {
-                        row[j-1] = resultSet.getString(j);
-                    }
-                    rows[i] = row;
+                    fail(query, failure);
                 }
-
-                resultSet.close();
-                statement.close();
-
-                long finishTimestampMs = System.currentTimeMillis();
-                long executeTimeMs = finishTimestampMs - start;
-
-                GetQueryResultResponse result = new GetQueryResultResponse(ErrorCode.SUCCESS, "",
-                        request.getExecutionHint(), columnPrintSizes, columnNames, rows, pendingTimeMs,
-                        executeTimeMs, finishTimestampMs);
-                // put result before removing from running queries, to avoid unknown query status
-                this.queryResults.put(traceToken, result);
-                this.runningQueries.remove(traceToken);
-            } catch (SQLException e)
-            {
-                GetQueryResultResponse result = new GetQueryResultResponse(
-                        ErrorCode.QUERY_SERVER_EXECUTE_FAILED, e.getMessage());
-                // put result before removing from running queries, to avoid unknown query status
-                this.queryResults.put(traceToken, result);
-                this.runningQueries.remove(traceToken);
-                log.error("failed to execute query with trace token {}", traceToken, e);
-                throw new QueryServerException("failed to execute query with trace token " + traceToken, e);
-            }
-        });
+            });
+        }
+        catch (RejectedExecutionException e)
+        {
+            fail(query, e);
+        }
     }
 
+    private void fail(ReceivedQuery query, Throwable failure)
+    {
+        String message = failure.getMessage();
+        if (message == null || message.trim().isEmpty()) message = failure.getClass().getSimpleName();
+        GetQueryResultResponse result = new GetQueryResultResponse(ErrorCode.QUERY_SERVER_EXECUTE_FAILED, message);
+        result.setFinishTimestampMs(System.currentTimeMillis());
+        result.setExecutionHint(query.request.getExecutionHint());
+        finish(query, result);
+        log.error("Query {} failed on {}", query.traceToken, query.engine, failure);
+    }
+
+    private void finish(ReceivedQuery query, GetQueryResultResponse result)
+    {
+        result.setEngine(query.engine);
+        // Publish first. A completed token must never temporarily look pending.
+        queryResults.put(query.traceToken, result);
+        runningQueries.remove(query.traceToken);
+    }
+
+    @PreDestroy
     public void shutdown()
     {
         this.running = false;
         this.relaxedSubmitService.shutdownNow();
         this.relaxedRetryService.shutdownNow();
         this.bestEffortSubmitService.shutdownNow();
-        this.queryResultClearService.shutdownNow();
+        maintenance.shutdownNow();
+        if (queryScheduleService != null) queryScheduleService.shutdown();
+        // Reject new work and let the coordinator roll back before interrupting execution threads.
+        this.executeService.shutdown();
+        router.drainNativeQueries();
         this.executeService.shutdownNow();
     }
 
     public int getNumPendingQueries()
     {
-        return this.pendingQueueRe.size();
+        return pendingQueueRe.size() + pendingQueueRe2nd.size() + pendingQueueBe.size();
     }
 
     public int getNumRunningQueries()
@@ -443,54 +356,11 @@ public class QueryManager
      * @param traceToken the trace token of the query
      * @return null if the query result is not found
      */
-    public synchronized GetQueryResultResponse popQueryResult(String traceToken)
+    public GetQueryResultResponse popQueryResult(String traceToken)
     {
-        GetQueryResultResponse response = this.queryResults.get(traceToken);
-
-        if (response != null)
-        {
-            // Issue #649: get the costs from the transaction service
-            while (!response.hasValidCents())
-            {
-                try
-                {
-                    TransContext transContext = this.transService.getTransContext(traceToken);
-                    double vmCostCents;
-                    // wait until get vmCostCents
-                    if ((vmCostCents = Double.parseDouble(transContext.getProperties().getProperty(
-                            Constants.TRANS_CONTEXT_VM_COST_CENTS_KEY, "-1"))) < 0)
-                    {
-                        // to our experience, 500ms is enough for transaction service to collect the cost metrics
-                        TimeUnit.MILLISECONDS.sleep(GET_QUERY_COSTS_DELAY_MS);
-                        continue;
-                    }
-                    response.setCostCents(vmCostCents);
-                    double cfCostCents = Double.parseDouble(transContext.getProperties().getProperty(
-                            Constants.TRANS_CONTEXT_CF_COST_CENTS_KEY, "0"));
-                    if (cfCostCents < 0)
-                    {
-                        throw new TransException("the trans context returned by transaction service has an invalid cf cost");
-                    }
-                    response.addCostCents(cfCostCents);
-                    double scanBytes = Double.parseDouble(transContext.getProperties().getProperty(
-                            Constants.TRANS_CONTEXT_SCAN_BYTES_KEY));
-                    if (scanBytes < 0)
-                    {
-                        throw new TransException("the trans context returned by transaction service has an invalid scan bytes");
-                    }
-                    double billedCents = PriceModel.billedCents(scanBytes, response.getExecutionHint());
-                    response.setBilledCents(billedCents);
-                } catch (TransException e)
-                {
-                    log.error("failed to get trans context with trace token {}", traceToken, e);
-                    throw new QueryServerException("failed to get trans context with trace token " + traceToken, e);
-                } catch (InterruptedException e)
-                {
-                    log.error("failed to sleep before getting vm costs", e);
-                    throw new QueryServerException("failed to sleep before getting vm costs", e);
-                }
-            }
-        }
-        return response;
+        GetQueryResultResponse result = queryResults.get(traceToken);
+        if (result != null && result.getErrorCode() == ErrorCode.SUCCESS)
+            router.refreshCosts(traceToken, result, maintenance);
+        return result;
     }
 }

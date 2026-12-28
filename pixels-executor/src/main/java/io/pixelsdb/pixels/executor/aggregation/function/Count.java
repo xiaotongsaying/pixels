@@ -34,6 +34,7 @@ public class Count extends SingleColumnFunction
     @Override
     public void input(int rowId, ColumnVector inputVector)
     {
+        rowId = inputVector.isRepeating() ? 0 : rowId;
         if (inputVector.noNulls || !inputVector.isNull[rowId])
         {
             this.value++;

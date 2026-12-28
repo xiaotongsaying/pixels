@@ -19,6 +19,7 @@
  */
 package io.pixelsdb.pixels.planner.coordinate;
 
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import io.pixelsdb.pixels.common.error.ErrorCode;
 import io.pixelsdb.pixels.common.exception.WorkerCoordinateException;
@@ -34,7 +35,6 @@ import org.apache.logging.log4j.Logger;
 import java.util.List;
 
 import static io.pixelsdb.pixels.common.error.ErrorCode.SUCCESS;
-import static java.util.Objects.requireNonNull;
 
 /**
  * @author hank
@@ -50,22 +50,49 @@ public class WorkerCoordinateServiceImpl extends WorkerCoordinateServiceGrpc.Wor
         WorkerLeasePeriodMs = Long.parseLong(ConfigFactory.Instance().getProperty("executor.worker.lease.period.ms"));
     }
 
+    private Worker<CFWorkerInfo> findWorker(long id, StreamObserver<?> response)
+    {
+        Worker<CFWorkerInfo> worker = CFWorkerManager.Instance().getCFWorker(id);
+        if (worker == null) response.onError(Status.NOT_FOUND.withDescription("Unknown worker").asRuntimeException());
+        return worker;
+    }
+
+    private PlanCoordinator findPlan(CFWorkerInfo info, StreamObserver<?> response)
+    {
+        PlanCoordinator plan = PlanCoordinatorFactory.Instance().getPlanCoordinator(info.getTransId());
+        if (plan == null) response.onError(Status.NOT_FOUND.withDescription("Expired worker plan").asRuntimeException());
+        return plan;
+    }
+
     @Override
     public void registerWorker(TurboProto.RegisterWorkerRequest request,
                                StreamObserver<TurboProto.RegisterWorkerResponse> responseObserver)
     {
         CFWorkerInfo workerInfo = new CFWorkerInfo(request.getWorkerInfo());
+        PlanCoordinator plan = PlanCoordinatorFactory.Instance().getPlanCoordinator(workerInfo.getTransId());
+        StageCoordinator stageCoordinator = plan == null ? null : plan.getStageCoordinator(workerInfo.getStageId());
+        if (stageCoordinator == null || !stageCoordinator.accepts(workerInfo))
+        {
+            // An expired query or a worker contacting the wrong JVM must not leak a worker.
+            responseObserver.onError(Status.NOT_FOUND.withDescription("Unknown worker plan or stage").asRuntimeException());
+            return;
+        }
         Lease lease = new Lease(System.currentTimeMillis(), WorkerLeasePeriodMs);
         long workerId = CFWorkerManager.Instance().createWorkerId();
         Worker<CFWorkerInfo> worker = new Worker<>(workerId, lease, 0, workerInfo);
-        CFWorkerManager.Instance().registerCFWorker(worker);
+        // Serialize publication with removal. A late registration cannot outlive its query.
+        synchronized (plan)
+        {
+            if (PlanCoordinatorFactory.Instance().getPlanCoordinator(workerInfo.getTransId()) != plan)
+            {
+                responseObserver.onError(Status.NOT_FOUND.withDescription("Expired worker plan").asRuntimeException());
+                return;
+            }
+            stageCoordinator.addWorker(worker);
+            CFWorkerManager.Instance().registerCFWorker(worker);
+        }
         log.debug("register worker, local address: {}, transId: {}, stageId: {}, workerId: {}",
                 workerInfo.getIp(), workerInfo.getTransId(), workerInfo.getStageId(), workerId);
-        PlanCoordinator planCoordinator = PlanCoordinatorFactory.Instance().getPlanCoordinator(workerInfo.getTransId());
-        requireNonNull(planCoordinator, "plan coordinator is not found");
-        StageCoordinator stageCoordinator = planCoordinator.getStageCoordinator(workerInfo.getStageId());
-        requireNonNull(stageCoordinator, "stage coordinator is not found");
-        stageCoordinator.addWorker(worker);
         TurboProto.RegisterWorkerResponse response = TurboProto.RegisterWorkerResponse.newBuilder()
                 .setErrorCode(SUCCESS).setWorkerId(workerId).setWorkerPortIndex(worker.getWorkerPortIndex()).setLeasePeriodMs(lease.getPeriodMs())
                 .setLeaseStartTimeMs(lease.getStartMs()).build();
@@ -78,9 +105,11 @@ public class WorkerCoordinateServiceImpl extends WorkerCoordinateServiceGrpc.Wor
                                      StreamObserver<TurboProto.GetDownstreamWorkersResponse> responseObserver)
     {
         long workerId = request.getWorkerId();
-        Worker<CFWorkerInfo> worker = CFWorkerManager.Instance().getCFWorker(workerId);
+        Worker<CFWorkerInfo> worker = findWorker(workerId, responseObserver);
+        if (worker == null) return;
         CFWorkerInfo workerInfo = worker.getWorkerInfo();
-        PlanCoordinator planCoordinator = PlanCoordinatorFactory.Instance().getPlanCoordinator(workerInfo.getTransId());
+        PlanCoordinator planCoordinator = findPlan(workerInfo, responseObserver);
+        if (planCoordinator == null) return;
         StageDependency dependency = planCoordinator.getStageDependency(workerInfo.getStageId());
         TurboProto.GetDownstreamWorkersResponse.Builder builder = TurboProto.GetDownstreamWorkersResponse.newBuilder();
         if (dependency.hasDownstreamStage())
@@ -131,9 +160,11 @@ public class WorkerCoordinateServiceImpl extends WorkerCoordinateServiceGrpc.Wor
                                   StreamObserver<TurboProto.GetTasksToExecuteResponse> responseObserver)
     {
         long workerId = request.getWorkerId();
-        Worker<CFWorkerInfo> worker = CFWorkerManager.Instance().getCFWorker(workerId);
+        Worker<CFWorkerInfo> worker = findWorker(workerId, responseObserver);
+        if (worker == null) return;
         CFWorkerInfo workerInfo = worker.getWorkerInfo();
-        PlanCoordinator planCoordinator = PlanCoordinatorFactory.Instance().getPlanCoordinator(workerInfo.getTransId());
+        PlanCoordinator planCoordinator = findPlan(workerInfo, responseObserver);
+        if (planCoordinator == null) return;
         StageCoordinator stageCoordinator = planCoordinator.getStageCoordinator(workerInfo.getStageId());
         TurboProto.GetTasksToExecuteResponse.Builder builder = TurboProto.GetTasksToExecuteResponse.newBuilder();
         try
@@ -166,14 +197,21 @@ public class WorkerCoordinateServiceImpl extends WorkerCoordinateServiceGrpc.Wor
     {
         long workerId = request.getWorkerId();
         List<TurboProto.TaskResult> taskResults = request.getTaskResultsList();
-        Worker<CFWorkerInfo> worker = CFWorkerManager.Instance().getCFWorker(workerId);
+        Worker<CFWorkerInfo> worker = findWorker(workerId, responseObserver);
+        if (worker == null) return;
         CFWorkerInfo workerInfo = worker.getWorkerInfo();
-        PlanCoordinator planCoordinator = PlanCoordinatorFactory.Instance().getPlanCoordinator(workerInfo.getTransId());
+        PlanCoordinator planCoordinator = findPlan(workerInfo, responseObserver);
+        if (planCoordinator == null) return;
         StageCoordinator stageCoordinator = planCoordinator.getStageCoordinator(workerInfo.getStageId());
         TurboProto.CompleteTasksResponse.Builder builder = TurboProto.CompleteTasksResponse.newBuilder();
         for (TurboProto.TaskResult taskResult : taskResults)
         {
-            stageCoordinator.completeTask(taskResult.getTaskId(), taskResult.getSuccess());
+            if (!stageCoordinator.acknowledge(workerId, taskResult.getTaskId(), taskResult.getSuccess()))
+            {
+                responseObserver.onError(Status.FAILED_PRECONDITION
+                        .withDescription("Invalid task owner, completion or lease").asRuntimeException());
+                return;
+            }
         }
         builder.setErrorCode(SUCCESS);
         responseObserver.onNext(builder.build());
@@ -185,7 +223,8 @@ public class WorkerCoordinateServiceImpl extends WorkerCoordinateServiceGrpc.Wor
                             StreamObserver<TurboProto.ExtendLeaseResponse> responseObserver)
     {
         long workerId = request.getWorkerId();
-        Worker<CFWorkerInfo> worker = CFWorkerManager.Instance().getCFWorker(workerId);
+        Worker<CFWorkerInfo> worker = findWorker(workerId, responseObserver);
+        if (worker == null) return;
         TurboProto.ExtendLeaseResponse.Builder builder = TurboProto.ExtendLeaseResponse.newBuilder();
         try
         {
@@ -206,7 +245,8 @@ public class WorkerCoordinateServiceImpl extends WorkerCoordinateServiceGrpc.Wor
                                 StreamObserver<TurboProto.TerminateWorkerResponse> responseObserver)
     {
         long workerId = request.getWorkerId();
-        Worker<CFWorkerInfo> worker = CFWorkerManager.Instance().getCFWorker(workerId);
+        Worker<CFWorkerInfo> worker = findWorker(workerId, responseObserver);
+        if (worker == null) return;
         TurboProto.TerminateWorkerResponse.Builder builder = TurboProto.TerminateWorkerResponse.newBuilder();
         worker.terminate();
         builder.setErrorCode(SUCCESS);

@@ -20,11 +20,13 @@
 package io.pixelsdb.pixels.planner.coordinate;
 
 import io.grpc.ServerBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.pixelsdb.pixels.common.server.Server;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.concurrent.TimeUnit;
 
 import static com.google.common.base.Preconditions.checkArgument;
@@ -37,7 +39,7 @@ public class WorkerCoordinateServer implements Server
 {
     private static final Logger log = LogManager.getLogger(WorkerCoordinateServer.class);
 
-    private boolean running = false;
+    private volatile boolean running;
     private final io.grpc.Server rpcServer;
 
     public WorkerCoordinateServer(int port)
@@ -47,42 +49,67 @@ public class WorkerCoordinateServer implements Server
                 .addService(new WorkerCoordinateServiceImpl()).build();
     }
 
+    /** Bind only the configured interface. Port zero is useful for isolated tests. */
+    public WorkerCoordinateServer(InetSocketAddress address)
+    {
+        this.rpcServer = NettyServerBuilder.forAddress(address)
+                .addService(new WorkerCoordinateServiceImpl()).build();
+    }
+
+    /** Return only after the bind succeeds, propagating failures to the process owner. */
+    public synchronized void start() throws IOException
+    {
+        if (isRunning()) return;
+        if (rpcServer.isShutdown()) throw new IllegalStateException("server already closed");
+        rpcServer.start();
+        running = true;
+    }
+
+    public int getPort() { return rpcServer.getPort(); }
+
     @Override
     public boolean isRunning()
     {
-        return this.running;
+        return running && !rpcServer.isShutdown();
     }
 
     @Override
-    public void shutdown()
+    public synchronized void shutdown()
     {
-        this.running = false;
+        if (rpcServer.isShutdown()) return;
+        running = false;
         try
         {
-            this.rpcServer.shutdown().awaitTermination(5, TimeUnit.SECONDS);
-        } catch (InterruptedException e)
+            if (!rpcServer.shutdown().awaitTermination(5, TimeUnit.SECONDS))
+                rpcServer.shutdownNow();
+        }
+        catch (InterruptedException e)
         {
-            log.error("interrupted when shutdown rpc server", e);
+            rpcServer.shutdownNow();
+            Thread.currentThread().interrupt();
         }
     }
 
+    /** Retained for legacy Runnable hosts. */
     @Override
     public void run()
     {
         try
         {
-            this.rpcServer.start();
-            this.running = true;
-            this.rpcServer.awaitTermination();
-        } catch (IOException e)
+            start();
+            rpcServer.awaitTermination();
+        }
+        catch (IOException e)
         {
-            log.error("I/O error when running", e);
-        } catch (InterruptedException e)
+            log.error("Unable to bind worker coordinator", e);
+        }
+        catch (InterruptedException e)
         {
-            log.error("interrupted when running", e);
-        } finally
+            Thread.currentThread().interrupt();
+        }
+        finally
         {
-            this.shutdown();
+            shutdown();
         }
     }
 }

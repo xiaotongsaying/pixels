@@ -50,6 +50,13 @@ import java.util.Map;
 @RestController
 public class QueryController
 {
+    private final QueryManager manager;
+
+    public QueryController(QueryManager manager)
+    {
+        this.manager = manager;
+    }
+
     @PostMapping(value = RestUrlPath.ESTIMATE_QUERY_COST,
             consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
@@ -65,7 +72,16 @@ public class QueryController
             produces = MediaType.APPLICATION_JSON_VALUE)
     public SubmitQueryResponse submitQuery(@RequestBody SubmitQueryRequest request)
     {
-        return QueryManager.Instance().submitQuery(request);
+        return manager.submitQuery(request);
+    }
+
+    /** Accepted means cancellation was requested. Poll the normal result for final cleanup. */
+    @PostMapping(value = RestUrlPath.CANCEL_QUERY,
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public Map<String, Boolean> cancelQuery(@RequestBody Map<String, String> request)
+    {
+        return Collections.singletonMap("accepted", manager.cancelNative(request.get("traceToken")));
     }
 
     @PostMapping(value = RestUrlPath.GET_QUERY_STATUS,
@@ -81,7 +97,7 @@ public class QueryController
         Map<String, QueryStatus> queryStatuses = new HashMap<>(request.getTraceTokens().size());
         for (String traceToken : request.getTraceTokens())
         {
-            queryStatuses.put(traceToken, QueryManager.Instance().getQueryStatus(traceToken));
+            queryStatuses.put(traceToken, manager.getQueryStatus(traceToken));
         }
         return new GetQueryStatusResponse(ErrorCode.SUCCESS, "", queryStatuses);
     }
@@ -91,7 +107,7 @@ public class QueryController
             produces = MediaType.APPLICATION_JSON_VALUE)
     public GetQueryResultResponse getQueryResult(@RequestBody GetQueryResultRequest request)
     {
-        GetQueryResultResponse response = QueryManager.Instance().popQueryResult(request.getTraceToken());
+        GetQueryResultResponse response = manager.popQueryResult(request.getTraceToken());
         if (response != null)
         {
             return response;

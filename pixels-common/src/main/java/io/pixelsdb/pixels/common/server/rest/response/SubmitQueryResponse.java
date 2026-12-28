@@ -19,12 +19,15 @@
  */
 package io.pixelsdb.pixels.common.server.rest.response;
 
+import io.pixelsdb.pixels.common.server.QueryEngine;
+
 /**
  * @author hank
  * @create 2023-05-24
  */
 public class SubmitQueryResponse
 {
+    private QueryEngine engine;
     private int errorCode;
     private String errorMessage;
     private String traceToken;
@@ -70,4 +73,7 @@ public class SubmitQueryResponse
     {
         this.traceToken = traceToken;
     }
+
+    public QueryEngine getEngine() { return engine; }
+    public void setEngine(QueryEngine engine) { this.engine = engine; }
 }

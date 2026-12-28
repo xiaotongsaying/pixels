@@ -60,6 +60,12 @@ public class CFWorkerManager
         this.workerIdToWorker.put(worker.getWorkerId(), worker);
     }
 
+    void removeWorker(Worker<CFWorkerInfo> worker)
+    {
+        worker.terminate();
+        workerIdToWorker.remove(worker.getWorkerId(), worker);
+    }
+
     public Worker<CFWorkerInfo> getCFWorker(long workerId)
     {
         return this.workerIdToWorker.get(workerId);

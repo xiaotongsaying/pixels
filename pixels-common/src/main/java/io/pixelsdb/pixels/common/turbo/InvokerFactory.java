@@ -33,7 +33,8 @@ public class InvokerFactory
 {
     private static final class InstanceHolder
     {
-        private static final InvokerFactory instance = new InvokerFactory();
+        private static final InvokerFactory instance = forService(FunctionService.from(
+                ConfigFactory.Instance().getProperty("executor.function.service")));
     }
 
     public static InvokerFactory Instance()
@@ -49,10 +50,22 @@ public class InvokerFactory
     private final ServiceLoader<InvokerProvider> providerLoader = ServiceLoader.load(InvokerProvider.class);
     private final FunctionService functionServiceInUse;
 
-    private InvokerFactory()
+    private static final Map<FunctionService, InvokerFactory> factories = new ConcurrentHashMap<>();
+
+    /** Explicit selection does not initialize or change the configured default service. */
+    public static InvokerFactory forService(FunctionService service)
     {
-        String serviceName = ConfigFactory.Instance().getProperty("executor.function.service");
-        functionServiceInUse = FunctionService.from(serviceName);
+        return factories.computeIfAbsent(service, InvokerFactory::new);
+    }
+
+    public FunctionService getFunctionService()
+    {
+        return functionServiceInUse;
+    }
+
+    private InvokerFactory(FunctionService service)
+    {
+        functionServiceInUse = service;
         this.providerLoader.forEach(invokerProvider -> {
             if (invokerProvider.compatibleWith(functionServiceInUse))
             {

@@ -211,7 +211,7 @@ public class PlanOptimizer
         {
             numPartitions++;
         }
-        return numPartitions;
+        return Math.max(1, numPartitions);
     }
 
     private long getTableCardinality(long transId, Table table, int[] keyColumnIds) throws MetadataException

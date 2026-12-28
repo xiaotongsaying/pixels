@@ -116,6 +116,9 @@ public class WorkerCommon
     {
         switch (scheme)
         {
+            case file:
+                try { return StorageFactory.Instance().getStorage(Storage.Scheme.file); }
+                catch (IOException failure) { throw new WorkerException("Cannot open local storage", failure); }
             case s3:
                 return s3;
             case minio:

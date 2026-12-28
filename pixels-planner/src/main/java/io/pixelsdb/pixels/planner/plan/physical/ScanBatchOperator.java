@@ -23,14 +23,9 @@ import io.pixelsdb.pixels.common.turbo.InvokerFactory;
 import io.pixelsdb.pixels.common.turbo.Output;
 import io.pixelsdb.pixels.common.turbo.WorkerType;
 import io.pixelsdb.pixels.planner.plan.physical.input.ScanInput;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-
-import static io.pixelsdb.pixels.planner.plan.physical.OperatorExecutor.waitForCompletion;
 
 /**
  * @author hank
@@ -38,36 +33,28 @@ import static io.pixelsdb.pixels.planner.plan.physical.OperatorExecutor.waitForC
  */
 public class ScanBatchOperator extends ScanOperator
 {
-    private static final Logger logger = LogManager.getLogger(ScanBatchOperator.class);
-
     private static final CompletableFuture<Void> Completed = CompletableFuture.completedFuture(null);
+
+    private BatchStage stage = BatchStage.DEFAULT;
 
     public ScanBatchOperator(String name, List<ScanInput> scanInputs)
     {
         super(name, scanInputs);
     }
 
+    void useQueuedStage(QueuedBatch batch) { this.stage = batch; }
+
+    /** Bind this plan before execute(). Complete every worker before exposing its output files. */
+    public void useBlockingInvokers(InvokerFactory factory)
+    {
+        stage = BatchStage.blocking(factory);
+    }
+
     @Override
     public CompletableFuture<CompletableFuture<? extends Output>[]> execute()
     {
-        return executePrev().handle((result, exception) ->
-        {
-            // there is no previous stage for scan operator, hence executePrev() never throws exceptions
-            try
-            {
-                this.scanOutputs = new CompletableFuture[this.scanInputs.size()];
-                int i = 0;
-                for (ScanInput scanInput : this.scanInputs)
-                {
-                    this.scanOutputs[i++] = InvokerFactory.Instance()
-                            .getInvoker(WorkerType.SCAN).invoke(scanInput);
-                }
-                waitForCompletion(this.scanOutputs);
-            } catch (InterruptedException e)
-            {
-                throw new CompletionException("interrupted when waiting for the completion of this operator", e);
-            }
-
+        return executePrev().thenApply(unused -> {
+            this.scanOutputs = stage.run(WorkerType.SCAN, scanInputs);
             return this.scanOutputs;
         });
     }

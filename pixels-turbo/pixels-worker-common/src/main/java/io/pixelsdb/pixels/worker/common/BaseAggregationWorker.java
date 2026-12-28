@@ -77,6 +77,7 @@ public class BaseAggregationWorker extends Worker<AggregationInput, AggregationO
 
         try
         {
+            java.util.List<java.util.concurrent.Future<?>> tasks = new java.util.ArrayList<>();
             int cores = Runtime.getRuntime().availableProcessors();
             logger.info("Number of cores available: " + cores);
             WorkerThreadExceptionHandler exceptionHandler = new WorkerThreadExceptionHandler(logger);
@@ -108,7 +109,7 @@ public class BaseAggregationWorker extends Worker<AggregationInput, AggregationO
                     "aggregatedTableInfo.storageInfo is null");
 
             FunctionType[] functionTypes = requireNonNull(aggregationInfo.getFunctionTypes(),
-                    "aggregationInfo.functionTypes is null");
+                    "aggregationInfo.functionTypes is null").clone();
             String[] columnsToRead = requireNonNull(aggregatedTableInfo.getColumnsToRead(),
                     "aggregatedTableInfo.columnsToRead is null");
             int[] groupKeyColumnIds = requireNonNull(aggregationInfo.getGroupKeyColumnIds(),
@@ -152,7 +153,7 @@ public class BaseAggregationWorker extends Worker<AggregationInput, AggregationO
             // start aggregation.
             for (int i = 0; i < functionTypes.length; ++i)
             {
-                if (functionTypes[i] == FunctionType.COUNT)
+                if (functionTypes[i] == FunctionType.COUNT || functionTypes[i] == FunctionType.COUNT_ALL)
                 {
                     functionTypes[i] = FunctionType.SUM;
                 }
@@ -168,7 +169,7 @@ public class BaseAggregationWorker extends Worker<AggregationInput, AggregationO
                     files.add(inputFiles.get(i));
                 }
 
-                threadPool.execute(() -> {
+                tasks.add(threadPool.submit(() -> {
                     try
                     {
                         aggregate(transId, timestamp, files, columnsToRead, inputStorageInfo.getScheme(),
@@ -178,12 +179,16 @@ public class BaseAggregationWorker extends Worker<AggregationInput, AggregationO
                     {
                         throw new WorkerException("error during scan", e);
                     }
-                });
+                }));
             }
             threadPool.shutdown();
             try
             {
                 while (!threadPool.awaitTermination(60, TimeUnit.SECONDS));
+                for (java.util.concurrent.Future<?> task : tasks) task.get();
+            } catch (java.util.concurrent.ExecutionException failure)
+            {
+                throw new WorkerException("aggregation task failed", failure.getCause());
             } catch (InterruptedException e)
             {
                 throw new WorkerException("interrupted while waiting for the termination of aggregation", e);
@@ -272,8 +277,8 @@ public class BaseAggregationWorker extends Worker<AggregationInput, AggregationO
                         option.transTimestamp(timestamp);
                         option.includeCols(columnsToRead);
                         option.rgRange(0, -1);
-                        option.skipCorruptRecords(true);
-                        option.tolerantSchemaEvolution(true);
+                        option.skipCorruptRecords(inputScheme != Storage.Scheme.file);
+                        option.tolerantSchemaEvolution(inputScheme != Storage.Scheme.file);
                         PixelsRecordReader recordReader = pixelsReader.read(option);
                         VectorizedRowBatch rowBatch;
 
@@ -332,7 +337,7 @@ public class BaseAggregationWorker extends Worker<AggregationInput, AggregationO
                     it.remove();
                 } catch (Throwable e)
                 {
-                    if (e instanceof IOException)
+                    if (e instanceof IOException && inputScheme != Storage.Scheme.file)
                     {
                         continue;
                     }

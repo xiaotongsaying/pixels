@@ -68,7 +68,8 @@ public class AggrTuple extends Tuple
         this.functions = functions;
         for (int i = 0; i < this.aggrColumnIds.length; ++i)
         {
-            this.functions[i].input(this.rowId, this.commonFields.columns[this.aggrColumnIds[i]]);
+            this.functions[i].input(this.rowId, this.aggrColumnIds[i] == -1 ? null
+                    : this.commonFields.columns[this.aggrColumnIds[i]]);
         }
     }
 
@@ -76,7 +77,8 @@ public class AggrTuple extends Tuple
     {
         for (int i = 0; i < this.aggrColumnIds.length; ++i)
         {
-            this.functions[i].input(other.rowId, other.commonFields.columns[other.aggrColumnIds[i]]);
+            this.functions[i].input(other.rowId, other.aggrColumnIds[i] == -1 ? null
+                    : other.commonFields.columns[other.aggrColumnIds[i]]);
         }
     }
 
@@ -185,8 +187,7 @@ public class AggrTuple extends Tuple
         public Builder(VectorizedRowBatch rowBatch, int[] groupKeyColumnIds, boolean[] groupKeyColumnProjection,
                        int[] aggrColumnIds)
         {
-            checkArgument(groupKeyColumnIds != null && groupKeyColumnIds.length > 0,
-                    "groupKeyColumnIds is null or empty");
+            requireNonNull(groupKeyColumnIds, "groupKeyColumnIds is null");
             checkArgument(aggrColumnIds != null && aggrColumnIds.length > 0,
                     "aggrColumnIds is null or empty");
             requireNonNull(rowBatch, "rowBatch is null");

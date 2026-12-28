@@ -31,6 +31,7 @@ public enum FunctionService
     lambda,  // AWS Lambda
     vhive,   // vhive
     spike,   // Pixels Spike
+    local,   // In-process batch workers
     ;
 
     /**

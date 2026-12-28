@@ -62,6 +62,23 @@ public class PlanCoordinatorFactory
         return planCoordinator;
     }
 
+    /** A Native query publishes its complete stage graph once. Never overwrite an active plan. */
+    public void registerPlan(PlanCoordinator plan)
+    {
+        if (transIdToPlanCoordinator.putIfAbsent(plan.getTransId(), plan) != null)
+            throw new IllegalStateException("Active plan already exists for " + plan.getTransId());
+    }
+
+    /** Compare identity so a late cleanup cannot unregister a different plan. */
+    public void removePlan(PlanCoordinator plan)
+    {
+        synchronized (plan)
+        {
+            if (transIdToPlanCoordinator.remove(plan.getTransId(), plan))
+                plan.releaseWorkers();
+        }
+    }
+
     /**
      * Retrieve the plan coordinator of the query.
      * @param transId the transaction id of the query

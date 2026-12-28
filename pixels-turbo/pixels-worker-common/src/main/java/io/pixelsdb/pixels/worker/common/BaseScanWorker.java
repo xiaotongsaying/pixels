@@ -81,6 +81,7 @@ public class BaseScanWorker extends Worker<ScanInput, ScanOutput>
 
         try
         {
+            java.util.List<java.util.concurrent.Future<?>> tasks = new java.util.ArrayList<>();
             int cores = Runtime.getRuntime().availableProcessors();
             logger.info("Number of cores available: " + cores);
             WorkerThreadExceptionHandler exceptionHandler = new WorkerThreadExceptionHandler(logger);
@@ -154,7 +155,7 @@ public class BaseScanWorker extends Worker<ScanInput, ScanOutput>
                  * For table scan without partial aggregation, the path in output info is a folder.
                  * Each scan input split generates an output file in this folder.
                  */
-                threadPool.execute(() -> {
+                tasks.add(threadPool.submit(() -> {
                     try
                     {
                         scanFile(transId, timestamp, scanInputs, includeCols, inputStorageInfo.getScheme(),
@@ -165,12 +166,16 @@ public class BaseScanWorker extends Worker<ScanInput, ScanOutput>
                     {
                         throw new WorkerException("error during scan", e);
                     }
-                });
+                }));
             }
             threadPool.shutdown();
             try
             {
                 while (!threadPool.awaitTermination(60, TimeUnit.SECONDS));
+                for (java.util.concurrent.Future<?> task : tasks) task.get();
+            } catch (java.util.concurrent.ExecutionException failure)
+            {
+                throw new WorkerException("scan task failed", failure.getCause());
             } catch (InterruptedException e)
             {
                 throw new WorkerException("interrupted while waiting for the termination of scan", e);
@@ -268,6 +273,8 @@ public class BaseScanWorker extends Worker<ScanInput, ScanOutput>
                     inputInfo.setRgLength(pixelsReader.getRowGroupNum() - inputInfo.getRgStart());
                 }
                 PixelsReaderOption option = WorkerCommon.getReaderOption(transId, timestamp, columnsToRead, inputInfo);
+                if (inputScheme == Storage.Scheme.file)
+                    option.skipCorruptRecords(false).tolerantSchemaEvolution(false);
                 PixelsRecordReader recordReader = pixelsReader.read(option);
                 TypeDescription rowBatchSchema = recordReader.getResultSchema();
                 VectorizedRowBatch rowBatch;
@@ -307,6 +314,11 @@ public class BaseScanWorker extends Worker<ScanInput, ScanOutput>
                 numReadRequests += recordReader.getNumReadRequests();
             } catch (Throwable e)
             {
+                if (pixelsWriter != null)
+                {
+                    try { pixelsWriter.close(); }
+                    catch (Throwable cleanup) { if (cleanup != e) e.addSuppressed(cleanup); }
+                }
                 throw new WorkerException("failed to scan the file '" +
                         inputInfo.getPath() + "' and output the result", e);
             }
