@@ -60,8 +60,6 @@ public final class QueryRouter
         return engine;
     }
 
-    public boolean cancelNative(String token) { return coordinator.cancel(token); }
-
     public void drainNativeQueries()
     {
         coordinator.shutdown();

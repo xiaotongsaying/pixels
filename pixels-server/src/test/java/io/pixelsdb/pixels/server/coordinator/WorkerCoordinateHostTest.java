@@ -74,7 +74,7 @@ class WorkerCoordinateHostTest
                         new StageDependency(stage, parent, wide));
             }
         };
-        PlanCoordinator plan = PlanCoordinatorFactory.Instance().createPlanCoordinator(transId, root);
+        PlanCoordinatorFactory.Instance().createPlanCoordinator(transId, root);
         WorkerCoordinateService client = new WorkerCoordinateService("127.0.0.1", port);
         try (NativeRpcDeadline ignored = new NativeRpcDeadline(5000))
         {
@@ -92,14 +92,9 @@ class WorkerCoordinateHostTest
             assertTrue(client.getTasksToExecute(id).isEndOfTasks());
             client.terminateWorker(id);
             assertFalse(CFWorkerManager.Instance().getCFWorker(id).isAlive());
-            PlanCoordinatorFactory.Instance().removePlan(plan);
-            assertNull(CFWorkerManager.Instance().getCFWorker(id));
-            StatusRuntimeException late = assertThrows(StatusRuntimeException.class, () -> client.extendLease(id));
-            assertEquals(Status.Code.NOT_FOUND, late.getStatus().getCode());
         }
         finally
         {
-            PlanCoordinatorFactory.Instance().removePlan(plan);
             client.shutdown();
         }
     }

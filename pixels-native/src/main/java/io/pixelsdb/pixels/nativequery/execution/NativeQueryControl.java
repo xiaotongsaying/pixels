@@ -1,7 +1,6 @@
 /* Copyright 2026 PixelsDB. Licensed under AGPL-3.0-or-later; see LICENSE. */
 package io.pixelsdb.pixels.nativequery.execution;
 
-import io.pixelsdb.pixels.planner.plan.physical.QueuedBatch;
 import java.util.concurrent.CancellationException;
 
 /** One query. Cancellation and entering commit are mutually exclusive. */
@@ -11,13 +10,6 @@ public final class NativeQueryControl
 
     private Phase phase = Phase.PLANNING;
     private Long transId;
-    private final QueuedBatch.Settings queue;
-
-    public NativeQueryControl() { this(null); }
-
-    public NativeQueryControl(QueuedBatch.Settings queue) { this.queue = queue; }
-
-    QueuedBatch.Settings queue() { return queue; }
 
     public synchronized Phase phase() { return phase; }
     public synchronized Long transactionId() { return transId; }

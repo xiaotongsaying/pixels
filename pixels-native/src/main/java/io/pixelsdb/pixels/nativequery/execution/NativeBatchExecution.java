@@ -16,22 +16,13 @@ import java.util.concurrent.*;
 /** Bind file locations on a fresh plan. Only the root operator schedules workers. */
 final class NativeBatchExecution
 {
-    NativeQueryResult execute(NativePhysicalPlan plan, FunctionService service, int limitRows,
-                              NativeQueryControl control) throws IOException
+    NativeQueryResult execute(NativePhysicalPlan plan, FunctionService service, int limitRows) throws IOException
     {
         try (NativeOutputFiles files = new NativeOutputFiles(service, plan.getTransId()))
         {
             prepare(plan, files, service);
-            // Register only after output paths are final. Release before deleting the workspace.
-            try (QueuedBatch ignored = service == FunctionService.local && control.queue() != null
-                    ? new QueuedBatch(plan.getTransId(), plan.getRootOperator(), InvokerFactory.forService(service),
-                            control.queue(), control::checkActive) : null)
-            {
-                control.checkActive();
-                CompletableFuture<? extends Output>[] outputs = plan.getRootOperator().execute().join();
-                control.checkActive();
-                return collect(plan, files, outputs, limitRows);
-            }
+            CompletableFuture<? extends Output>[] outputs = plan.getRootOperator().execute().join();
+            return collect(plan, files, outputs, limitRows);
         }
         catch (CompletionException | CancellationException failure)
         {

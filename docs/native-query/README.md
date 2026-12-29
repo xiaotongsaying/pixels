@@ -9,7 +9,6 @@
 | --- | --- | --- |
 | 2026-12-17 | [服务入口与双引擎路由](2026-12-17-server-routing.md) | common、server、native、daemon |
 | 2026-12-17 | [Native 查询协调与 Worker 宿主迁移](2026-12-17-query-coordinator.md) | common、server、native、planner、turbo、独立的 pixels-trino 仓库 |
-| 2026-12-28 | [原生 Batch 任务领取与阶段管理](2026-12-28-queued-batch.md) | server、native、planner、turbo |
 
 ## 代码职责
 

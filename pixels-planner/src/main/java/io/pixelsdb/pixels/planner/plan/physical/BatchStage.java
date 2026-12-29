@@ -11,13 +11,13 @@ import java.util.concurrent.CompletionException;
 import java.util.function.Supplier;
 
 /** Dispatch shared by batch scans and aggregations. The normal Turbo policy permits stage overlap. */
-class BatchStage
+final class BatchStage
 {
     static final BatchStage DEFAULT = new BatchStage(InvokerFactory::Instance, false);
     private final Supplier<InvokerFactory> invokers;
     private final boolean barrier;
 
-    BatchStage(Supplier<InvokerFactory> invokers, boolean barrier)
+    private BatchStage(Supplier<InvokerFactory> invokers, boolean barrier)
     {
         this.invokers = invokers;
         this.barrier = barrier;
@@ -69,7 +69,7 @@ class BatchStage
         return tasks;
     }
 
-    static Output checked(WorkerType type, Input input, Output output)
+    private static Output checked(WorkerType type, Input input, Output output)
     {
         if (output == null || !output.isSuccessful())
         {

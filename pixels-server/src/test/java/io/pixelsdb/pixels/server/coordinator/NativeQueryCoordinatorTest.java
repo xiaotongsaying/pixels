@@ -2,10 +2,6 @@
 package io.pixelsdb.pixels.server.coordinator;
 
 import io.pixelsdb.pixels.nativequery.execution.NativeQueryControl;
-import io.pixelsdb.pixels.server.controller.QueryController;
-import io.pixelsdb.pixels.server.controller.QueryManager;
-import io.pixelsdb.pixels.server.query.QueryRouter;
-import java.util.Collections;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
@@ -47,28 +43,6 @@ class NativeQueryCoordinatorTest
             coordinator.release("two", other);
         }
         stopped.get(5, TimeUnit.SECONDS);
-    }
-
-    @Test
-    void cancelOnlyTargetsAnActiveNativeToken()
-    {
-        NativeQueryCoordinator coordinator = new NativeQueryCoordinator(new WorkerCoordinateHost(false, ""));
-        QueryManager manager = new QueryManager(new QueryRouter("trino", "local", false, coordinator));
-        QueryController api = new QueryController(manager);
-        NativeQueryControl control = coordinator.admit("running");
-        try
-        {
-            assertFalse(api.cancelQuery(Collections.emptyMap()).get("accepted"));
-            assertFalse(api.cancelQuery(Collections.singletonMap("traceToken", "stale")).get("accepted"));
-            assertTrue(api.cancelQuery(Collections.singletonMap("traceToken", "running")).get("accepted"));
-            assertEquals(NativeQueryControl.Phase.CANCELLING, control.phase());
-            assertFalse(api.cancelQuery(Collections.singletonMap("traceToken", "running")).get("accepted"));
-        }
-        finally
-        {
-            coordinator.release("running", control);
-            manager.shutdown();
-        }
     }
 
     @Test

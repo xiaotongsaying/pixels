@@ -42,8 +42,6 @@ public class ScanBatchOperator extends ScanOperator
         super(name, scanInputs);
     }
 
-    void useQueuedStage(QueuedBatch batch) { this.stage = batch; }
-
     /** Bind this plan before execute(). Complete every worker before exposing its output files. */
     public void useBlockingInvokers(InvokerFactory factory)
     {

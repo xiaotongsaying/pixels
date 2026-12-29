@@ -9,14 +9,11 @@ import io.pixelsdb.pixels.nativequery.converter.NativeQueryPlan;
 import io.pixelsdb.pixels.nativequery.execution.NativeQueryControl;
 import io.pixelsdb.pixels.nativequery.execution.NativeQueryExecutor;
 import io.pixelsdb.pixels.nativequery.execution.NativeQueryResult;
-import io.pixelsdb.pixels.planner.plan.physical.QueuedBatch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.beans.factory.annotation.Value;
 
 import javax.annotation.PreDestroy;
-import java.net.InetSocketAddress;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -29,12 +26,6 @@ public final class NativeQueryCoordinator
     private final WorkerCoordinateHost host;
     private final Map<String, NativeQueryControl> active = new HashMap<>();
     private boolean closing;
-    @Value("${pixels.query.batch-pull:true}")
-    private boolean pull = true;
-    @Value("${pixels.query.batch-workers:2}")
-    private int workers = 2;
-    @Value("${pixels.query.batch-timeout-ms:30000}")
-    private long timeoutMs = 30000;
 
     public NativeQueryCoordinator(WorkerCoordinateHost host) { this.host = host; }
 
@@ -60,9 +51,8 @@ public final class NativeQueryCoordinator
     synchronized NativeQueryControl admit(String token)
     {
         if (closing) throw new IllegalStateException("Native coordinator is stopping");
-        InetSocketAddress endpoint = host.localEndpoint();
-        NativeQueryControl control = new NativeQueryControl(pull && endpoint != null
-                ? new QueuedBatch.Settings(endpoint, workers, timeoutMs) : null);
+        host.checkReady();
+        NativeQueryControl control = new NativeQueryControl();
         if (active.putIfAbsent(token, control) != null)
             throw new IllegalStateException("Duplicate active query token");
         return control;

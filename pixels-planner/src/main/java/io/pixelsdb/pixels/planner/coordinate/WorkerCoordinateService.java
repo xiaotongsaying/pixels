@@ -45,25 +45,12 @@ public class WorkerCoordinateService
     private final ManagedChannel channel;
     private final WorkerCoordinateServiceGrpc.WorkerCoordinateServiceBlockingStub stub;
 
-    private final long timeoutMs;
-
     public WorkerCoordinateService(String host, int port)
     {
-        this(host, port, 0);
-    }
-
-    public WorkerCoordinateService(String host, int port, long timeoutMs)
-    {
-        this.timeoutMs = timeoutMs;
         assert (host != null);
         assert (port > 0 && port <= 65535);
         this.channel = ManagedChannelBuilder.forAddress(host, port).usePlaintext().build();
         this.stub = WorkerCoordinateServiceGrpc.newBlockingStub(channel);
-    }
-
-    private WorkerCoordinateServiceGrpc.WorkerCoordinateServiceBlockingStub requestStub()
-    {
-        return timeoutMs > 0 ? stub.withDeadlineAfter(timeoutMs, TimeUnit.MILLISECONDS) : stub;
     }
 
     public void shutdown() throws InterruptedException
@@ -77,7 +64,6 @@ public class WorkerCoordinateService
         } catch (InterruptedException e)
         {
             channel.shutdownNow();
-            Thread.currentThread().interrupt();
         }
     }
 
@@ -92,7 +78,7 @@ public class WorkerCoordinateService
     {
         TurboProto.RegisterWorkerRequest request = TurboProto.RegisterWorkerRequest.newBuilder()
                 .setWorkerInfo(workerInfo.toProto()).build();
-        TurboProto.RegisterWorkerResponse response = requestStub().registerWorker(request);
+        TurboProto.RegisterWorkerResponse response = this.stub.registerWorker(request);
         if (response.getErrorCode() != SUCCESS)
         {
             throw new WorkerCoordinateException("failed to register worker, error code=" + response.getErrorCode());
@@ -112,7 +98,7 @@ public class WorkerCoordinateService
     {
         TurboProto.GetDownstreamWorkersRequest request = TurboProto.GetDownstreamWorkersRequest.newBuilder()
                 .setWorkerId(workerId).build();
-        TurboProto.GetDownstreamWorkersResponse response = requestStub().getDownstreamWorkers(request);
+        TurboProto.GetDownstreamWorkersResponse response = this.stub.getDownstreamWorkers(request);
         if (response.getErrorCode() != SUCCESS)
         {
             if (response.getErrorCode() == WORKER_COORDINATE_NO_DOWNSTREAM)
@@ -141,7 +127,7 @@ public class WorkerCoordinateService
     {
         TurboProto.GetTasksToExecuteRequest request = TurboProto.GetTasksToExecuteRequest.newBuilder()
                 .setWorkerId(workerId).build();
-        TurboProto.GetTasksToExecuteResponse response = requestStub().getTasksToExecute(request);
+        TurboProto.GetTasksToExecuteResponse response = this.stub.getTasksToExecute(request);
         boolean endOfTasks = false;
         if (response.getErrorCode() != SUCCESS)
         {
@@ -176,7 +162,7 @@ public class WorkerCoordinateService
         {
             request.addTaskResults(taskInfo.toTaskResultProto());
         }
-        TurboProto.CompleteTasksResponse response = requestStub().completeTasks(request.build());
+        TurboProto.CompleteTasksResponse response = this.stub.completeTasks(request.build());
         if (response.getErrorCode() != SUCCESS)
         {
             throw new WorkerCoordinateException("failed to complete tasks, error code=" + response.getErrorCode());
@@ -194,7 +180,7 @@ public class WorkerCoordinateService
     {
         TurboProto.ExtendLeaseRequest request = TurboProto.ExtendLeaseRequest.newBuilder()
                 .setWorkerId(workerId).build();
-        TurboProto.ExtendLeaseResponse response = requestStub().extendLease(request);
+        TurboProto.ExtendLeaseResponse response = this.stub.extendLease(request);
         if (response.getErrorCode() != SUCCESS)
         {
             throw new WorkerCoordinateException("failed to extend lease, error code=" + response.getErrorCode());
@@ -211,7 +197,7 @@ public class WorkerCoordinateService
     {
         TurboProto.TerminateWorkerRequest request = TurboProto.TerminateWorkerRequest.newBuilder()
                 .setWorkerId(workerId).build();
-        TurboProto.TerminateWorkerResponse response = requestStub().terminateWorker(request);
+        TurboProto.TerminateWorkerResponse response = this.stub.terminateWorker(request);
         if (response.getErrorCode() != SUCCESS)
         {
             throw new WorkerCoordinateException("failed to terminate worker, error code=" + response.getErrorCode());

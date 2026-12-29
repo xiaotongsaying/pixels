@@ -56,7 +56,7 @@ public final class NativeQueryExecutor
             control.opened(transaction.getTransId());
             NativePhysicalPlan plan = new NativePhysicalPlanner(metadata).plan(logical, transaction);
             control.executing();
-            NativeQueryResult result = new NativeBatchExecution().execute(plan, service, limitRows, control);
+            NativeQueryResult result = new NativeBatchExecution().execute(plan, service, limitRows);
             // Workers have settled and output files have been read and cleaned.
             control.committing();
             if (!transactions.commitTrans(transaction.getTransId(), true))

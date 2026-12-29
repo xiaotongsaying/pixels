@@ -97,75 +97,6 @@ public class StageCoordinator
      */
     private int rightChildWorkerNum;
     private final Object lock = new Object();
-    private int pullSize = WorkerTaskParallelism;
-    private volatile boolean closed;
-    private String batchKey;
-    private volatile boolean batchOpen;
-    private final Map<Long, Integer> claims = new ConcurrentHashMap<>();
-
-    public void openBatch()
-    {
-        synchronized (lock)
-        {
-            if (closed || batchKey == null || batchOpen)
-                throw new IllegalStateException("Batch stage unavailable");
-            batchOpen = true;
-        }
-    }
-
-    boolean accepts(CFWorkerInfo info)
-    {
-        return !closed && (batchKey == null || (batchOpen && batchKey.equals(info.getOperatorName())));
-    }
-
-    boolean acknowledge(long workerId, int taskId, boolean success)
-    {
-        if (batchKey == null)
-        {
-            completeTask(taskId, success);
-            return true;
-        }
-        synchronized (lock)
-        {
-            Worker<CFWorkerInfo> worker = workerIdToWorkers.get(workerId);
-            if (closed || worker == null || !worker.isAlive() || !claims.remove(workerId, taskId))
-                return false;
-            Task task = taskQueue.complete(taskId, success);
-            return task != null && task.getStatus() == (success ? Task.Status.COMPLETE : Task.Status.FAILED);
-        }
-    }
-
-    /** A batch input already contains the splits that one worker handles in parallel. */
-    public static StageCoordinator queuedBatch(int stageId, List<Task> tasks)
-    {
-        StageCoordinator stage = new StageCoordinator(stageId, tasks);
-        stage.pullSize = 1;
-        stage.batchKey = tasks.get(0).getPayload();
-        return stage;
-    }
-
-    void releaseWorkers()
-    {
-        synchronized (lock)
-        {
-            closed = true;
-            claims.clear();
-            workers.forEach(CFWorkerManager.Instance()::removeWorker);
-            workers.clear();
-            workerIdToWorkers.clear();
-            workerIdToWorkerIndex.clear();
-            lock.notifyAll();
-        }
-    }
-
-    public boolean allTasksSucceeded()
-    {
-        synchronized (lock)
-        {
-            return isQueued && taskQueue.getAllTasks().stream()
-                    .allMatch(task -> task.getStatus() == Task.Status.COMPLETE);
-        }
-    }
 
     /**
      * Create a non-queued stage coordinator with a fixed number of workers in this stage. Non-queued stage coordinator
@@ -292,18 +223,16 @@ public class StageCoordinator
         checkArgument(this.isQueued && this.taskQueue != null,
                 "can not get task to run on a non-queued stage");
         Worker<CFWorkerInfo> worker = this.workerIdToWorkers.get(workerId);
-        if (worker != null && worker.isAlive() && !closed && !claims.containsKey(workerId))
+        if (worker != null)
         {
-            List<Task> tasks = new ArrayList<>(pullSize);
-            for (int i = 0; i < pullSize; ++i)
+            List<Task> tasks = new ArrayList<>(WorkerTaskParallelism);
+            for (int i = 0; i < WorkerTaskParallelism; ++i)
             {
                 Task task = this.taskQueue.pollPendingAndRun(worker);
                 if (task == null)
                 {
                     break;
                 }
-                if (batchKey != null && claims.putIfAbsent(workerId, task.getTaskId()) != null)
-                    throw new WorkerCoordinateException("Concurrent claims for one batch worker");
                 tasks.add(task);
             }
             if (!this.taskQueue.hasPending())
@@ -332,7 +261,7 @@ public class StageCoordinator
     {
         checkArgument(this.isQueued && this.taskQueue != null,
                 "can not complete task on a non-queued stage");
-        synchronized (lock) { this.taskQueue.complete(taskId, success); }
+        this.taskQueue.complete(taskId, success);
     }
 
     /**
@@ -370,7 +299,7 @@ public class StageCoordinator
         {
             if (this.isQueued && this.taskQueue != null)
             {
-                while (!closed && this.taskQueue.hasPending())
+                while (this.taskQueue.hasPending())
                 {
                     try
                     {
@@ -383,7 +312,7 @@ public class StageCoordinator
             }
             else
             {
-                while (!closed && this.workers.size() < this.fixedWorkerNum)
+                while (this.workers.size() < this.fixedWorkerNum)
                 {
                     try
                     {

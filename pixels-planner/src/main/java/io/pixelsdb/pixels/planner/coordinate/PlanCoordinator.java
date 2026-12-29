@@ -80,11 +80,6 @@ public class PlanCoordinator
         this.stageDependencies.put(stageId, stageDependency);
     }
 
-    void releaseWorkers()
-    {
-        stageCoordinators.values().forEach(StageCoordinator::releaseWorkers);
-    }
-
     public StageCoordinator getStageCoordinator(int stageId)
     {
         return this.stageCoordinators.get(stageId);

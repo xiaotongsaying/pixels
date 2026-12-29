@@ -45,8 +45,6 @@ public class AggregationBatchOperator extends AggregationOperator
         super(name, finalAggrInputs, scanInputs);
     }
 
-    void useQueuedStage(QueuedBatch batch) { this.stage = batch; }
-
     /** Bind this plan before execute(). Complete every worker before exposing its output files. */
     public void useBlockingInvokers(InvokerFactory factory)
     {

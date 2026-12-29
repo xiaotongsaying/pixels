@@ -248,28 +248,6 @@ public class QueryManager
         return accepted;
     }
 
-    public boolean cancelNative(String token)
-    {
-        if (token == null || token.trim().isEmpty()) return false;
-        // Only remove requests still owned by a queue. Never race two finish() calls.
-        if (removePendingNative(pendingQueueRe, token) || removePendingNative(pendingQueueBe, token))
-            return true;
-        return router.cancelNative(token);
-    }
-
-    private boolean removePendingNative(LinkedBlockingQueue<ReceivedQuery> queue, String token)
-    {
-        for (ReceivedQuery query : queue)
-        {
-            if (query.engine == QueryEngine.NATIVE && query.traceToken.equals(token) && queue.remove(query))
-            {
-                fail(query, new CancellationException("Native query cancelled before execution"));
-                return true;
-            }
-        }
-        return false;
-    }
-
     private void submit(ReceivedQuery query)
     {
         runningQueries.put(query.traceToken, query);

@@ -4,8 +4,7 @@ package io.pixelsdb.pixels.invoker.local;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.serializer.SerializerFeature;
 import io.pixelsdb.pixels.common.turbo.Input;
-import io.pixelsdb.pixels.planner.plan.physical.BatchWorker;
-import io.pixelsdb.pixels.planner.plan.physical.BatchWorkerInvoker;
+import io.pixelsdb.pixels.common.turbo.Invoker;
 import io.pixelsdb.pixels.common.turbo.Output;
 import io.pixelsdb.pixels.common.turbo.WorkerType;
 
@@ -15,7 +14,7 @@ import java.util.concurrent.Executors;
 import java.util.function.Function;
 
 /** In-process transport. The worker receives an isolated request, just like a remote handler. */
-final class LocalInvoker<I extends Input> implements BatchWorkerInvoker
+final class LocalInvoker<I extends Input> implements Invoker
 {
     // Each worker also runs its own split threads. Bound concurrent workers independently.
     private static final ExecutorService workers = Executors.newFixedThreadPool(
@@ -44,16 +43,6 @@ final class LocalInvoker<I extends Input> implements BatchWorkerInvoker
     {
         String request = JSON.toJSONString(inputType.cast(input), SerializerFeature.DisableCircularReferenceDetect);
         return CompletableFuture.supplyAsync(() -> handler.apply(JSON.parseObject(request, inputType)), workers);
-    }
-
-    @Override
-    public CompletableFuture<Void> launch(BatchWorker worker)
-    {
-        // Run the handler on this worker thread. Nested submissions could exhaust the same pool.
-        return CompletableFuture.runAsync(() -> worker.run(input -> {
-            String request = JSON.toJSONString(inputType.cast(input), SerializerFeature.DisableCircularReferenceDetect);
-            return handler.apply(JSON.parseObject(request, inputType));
-        }), workers);
     }
 
     @Override

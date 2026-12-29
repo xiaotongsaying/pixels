@@ -75,15 +75,6 @@ public class QueryController
         return manager.submitQuery(request);
     }
 
-    /** Accepted means cancellation was requested. Poll the normal result for final cleanup. */
-    @PostMapping(value = RestUrlPath.CANCEL_QUERY,
-            consumes = MediaType.APPLICATION_JSON_VALUE,
-            produces = MediaType.APPLICATION_JSON_VALUE)
-    public Map<String, Boolean> cancelQuery(@RequestBody Map<String, String> request)
-    {
-        return Collections.singletonMap("accepted", manager.cancelNative(request.get("traceToken")));
-    }
-
     @PostMapping(value = RestUrlPath.GET_QUERY_STATUS,
             consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)

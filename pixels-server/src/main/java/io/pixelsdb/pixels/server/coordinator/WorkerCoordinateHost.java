@@ -13,7 +13,6 @@ import javax.annotation.PostConstruct;
 import javax.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.InetAddress;
 
 /** Process-scoped gRPC listener. No request or individual connector owns its lifetime. */
 @Component
@@ -79,15 +78,6 @@ public final class WorkerCoordinateHost
     {
         if (address != null && (server == null || !server.isRunning()))
             throw new IllegalStateException("WorkerCoordinateServer is unavailable");
-    }
-
-    synchronized InetSocketAddress localEndpoint()
-    {
-        checkReady();
-        if (address == null) return null;
-        InetAddress host = address.getAddress();
-        if (host.isAnyLocalAddress()) host = InetAddress.getLoopbackAddress();
-        return new InetSocketAddress(host, server.getPort());
     }
 
     synchronized int port() { return server == null ? -1 : server.getPort(); }
